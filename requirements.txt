@@ -1,0 +1,15 @@
+discord.py==2.5.2
+Flask>=3.1.1
+python-dotenv
+PyNaCl
+aiohttp
+Pillow
+beautifulsoup4
+bs4
+websockets
+dacite>=1.6.0
+ffmpy>=0.3.0
+TikTokLive
+google-genai
+googletrans
+legacy-cgi
