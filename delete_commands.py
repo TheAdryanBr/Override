@@ -6,7 +6,7 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-TOKEN = os.getenv("DISCORD_TOKEN")
+
 APPLICATION_ID = os.getenv("APPLICATION_ID")  # ID do seu bot (não do servidor)
 GUILD_ID = os.getenv("GUILD_ID")  # ID do seu servidor de teste
 
