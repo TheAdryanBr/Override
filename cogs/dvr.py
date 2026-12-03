@@ -5,13 +5,18 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-# Importações do gerenciador de banco de dados
 from data.guilds.guild_manager import (
     get_connection,
     get_guild_config,
     is_guild_premium,
     is_user_premium_in_guild,
+    update_guild_setting,
 )
+
+try:
+    from utils import OWNER_ID
+except ImportError:
+    OWNER_ID = None
 
 
 class DVRCog(commands.Cog):
@@ -22,6 +27,13 @@ class DVRCog(commands.Cog):
         self._button_cooldown = 1.5    # Delay entre cliques nos botões do painel (anti-spam)
         self._input_timeout = 30.0     # Tempo limite para responder no chat (renomear/limite/líder)
         self._user_cooldowns = {}      # Controle de spam na criação: {user_id: timestamp}
+        self._channel_button_cooldowns = {}   # {channel_id: timestamp}
+        self._waiting_input_channels = set()  # {channel_id}
+        self._channel_rename_timestamps = {}  # {channel_id: [timestamps]}
+
+    async def cog_load(self):
+        """Registra a View persistente para os botões funcionarem mesmo após reiniciar o bot."""
+        self.bot.add_view(DVRControlView(self))
 
     # ─────────────────────────────────────────────────────────
     # COMANDO SLASH (/dvr)
@@ -86,7 +98,51 @@ class DVRCog(commands.Cog):
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
     # ─────────────────────────────────────────────────────────
-    # PAINEL INTERATIVO VIP (EMBED + VIEW)
+    # COMANDOS RÁPIDOS DE PREMIUM E VIP (!premium e !vip)
+    # ─────────────────────────────────────────────────────────
+    @commands.command(name="premium")
+    async def toggle_server_premium(self, ctx: commands.Context, guild_id: int = None):
+        """[Dono do Bot] Ativa ou desativa o status Premium de um servidor."""
+        if OWNER_ID and ctx.author.id != OWNER_ID:
+            return
+
+        target_id = guild_id or (ctx.guild.id if ctx.guild else None)
+        if not target_id:
+            return await ctx.send("❌ Informe o ID do servidor ou use o comando dentro dele.")
+
+        novo_status = 0 if is_guild_premium(target_id) else 1
+        update_guild_setting(target_id, "is_premium", novo_status)
+
+        estado = "**ATIVADO** 👑" if novo_status == 1 else "**DESATIVADO**"
+        await ctx.send(f"✅ Status Premium do servidor `{target_id}` agora está {estado}.")
+
+    @commands.command(name="vip")
+    @commands.has_permissions(administrator=True)
+    async def toggle_user_vip(self, ctx: commands.Context, member: discord.Member):
+        """[Admin] Adiciona ou remove um membro da lista VIP do servidor."""
+        if not ctx.guild:
+            return
+
+        guild_id = ctx.guild.id
+        if is_user_premium_in_guild(guild_id, member.id):
+            with get_connection() as conn:
+                conn.execute(
+                    "DELETE FROM server_premium_users WHERE guild_id = ? AND user_id = ?",
+                    (guild_id, member.id)
+                )
+                conn.commit()
+            await ctx.send(f"🗑️ {member.mention} foi **removido** da lista VIP deste servidor.")
+        else:
+            with get_connection() as conn:
+                conn.execute(
+                    "INSERT OR IGNORE INTO server_premium_users (guild_id, user_id) VALUES (?, ?)",
+                    (guild_id, member.id)
+                )
+                conn.commit()
+            await ctx.send(f"👑 {member.mention} foi **adicionado** à lista VIP deste servidor!")
+
+    # ─────────────────────────────────────────────────────────
+    # PAINEL INTERATIVO VIP (VERIFICAÇÃO + EMBED)
     # ─────────────────────────────────────────────────────────
     def _can_use_vip_panel(self, member: discord.Member) -> bool:
         """Verifica se o servidor é Premium e se o membro possui VIP/Booster no servidor."""
@@ -95,15 +151,19 @@ class DVRCog(commands.Cog):
         if not is_guild_premium(guild_id):
             return False
 
-        # 1. Cadastrado na lista VIP do servidor (server_premium_users)
+        # 1. Dono do Servidor ou Dono do Bot
+        if member.id == member.guild.owner_id or (OWNER_ID and member.id == OWNER_ID):
+            return True
+
+        # 2. Cadastrado na lista VIP do servidor (server_premium_users)
         if is_user_premium_in_guild(guild_id, member.id):
             return True
 
-        # 2. Booster nativo do Discord
+        # 3. Booster nativo do Discord
         if member.premium_since is not None:
             return True
 
-        # 3. Cargos de Booster/VIP configurados no guild_config
+        # 4. Cargos de Booster/VIP configurados no guild_config
         cfg = get_guild_config(guild_id)
         vip_role_ids = {
             r_id for r_id in (cfg.get("booster_role"), cfg.get("custom_booster_role")) if r_id
@@ -176,6 +236,9 @@ class DVRCog(commands.Cog):
         with get_connection() as conn:
             conn.execute("DELETE FROM dvr_active_calls WHERE channel_id = ?", (channel_id,))
             conn.commit()
+        self._channel_button_cooldowns.pop(channel_id, None)
+        self._waiting_input_channels.discard(channel_id)
+        self._channel_rename_timestamps.pop(channel_id, None)
 
     def _add_active_call(self, channel_id: int, owner_id: int, trigger_id: int, guild_id: int):
         with get_connection() as conn:
@@ -297,10 +360,13 @@ class DVRCog(commands.Cog):
                     next_num = self._calculate_next_number(category)
                     final_name = final_name.replace("{number}", str(next_num))
 
-                # Herda permissões do canal pai e garante acesso ao dono
+                # Herda permissões do canal pai e garante acesso ao dono e ao bot
                 overwrites = dict(after.channel.overwrites)
                 overwrites[member] = discord.PermissionOverwrite(
                     view_channel=True, connect=True, speak=True, manage_channels=False
+                )
+                overwrites[me] = discord.PermissionOverwrite(
+                    view_channel=True, connect=True, move_members=True, send_messages=True, embed_links=True
                 )
 
                 try:
@@ -319,17 +385,13 @@ class DVRCog(commands.Cog):
 
                     # Envia o Painel VIP no chat da call se o servidor e o membro forem elegíveis
                     if self._can_use_vip_panel(member):
-                        view = DVRControlView(
-                            cog=self,
-                            channel=novo_canal,
-                            trigger_id=after.channel.id,
-                            owner_id=member.id
-                        )
-                        embed = self._build_panel_embed(
-                            novo_canal, member.id, view.is_locked, view.is_hidden
-                        )
-                        panel_msg = await novo_canal.send(embed=embed, view=view)
-                        view.panel_message = panel_msg
+                        default_ow = novo_canal.overwrites_for(guild.default_role)
+                        is_locked = default_ow.connect is False
+                        is_hidden = default_ow.view_channel is False
+
+                        view = DVRControlView(cog=self, is_locked=is_locked, is_hidden=is_hidden)
+                        embed = self._build_panel_embed(novo_canal, member.id, is_locked, is_hidden)
+                        await novo_canal.send(embed=embed, view=view)
 
                 except Exception as e:
                     print(f"[DVR] Erro ao criar/mover usuário: {e}")
@@ -340,130 +402,148 @@ class DVRCog(commands.Cog):
 
 
 class DVRControlView(discord.ui.View):
-    """Painel de botões interativos enviado no chat da call VIP."""
+    """Painel persistente de botões interativos enviado no chat da call VIP."""
 
-    def __init__(self, cog: DVRCog, channel: discord.VoiceChannel, trigger_id: int, owner_id: int):
+    def __init__(self, cog: DVRCog, is_locked: bool = False, is_hidden: bool = False):
         super().__init__(timeout=None)
         self.cog = cog
-        self.channel = channel
-        self.trigger_id = trigger_id
-        self.owner_id = owner_id
-        self.panel_message: discord.Message | None = None
+        self._apply_button_styles(is_locked, is_hidden)
 
-        self._last_click = 0.0
-        self.waiting_input = False
-        self._rename_timestamps: list[float] = []
+    def _apply_button_styles(self, is_locked: bool, is_hidden: bool):
+        """Atualiza rótulos e cores dos botões de alternância mantendo os custom_ids fixos."""
+        self.btn_lock.label = "Destrancar" if is_locked else "Trancar"
+        self.btn_lock.emoji = "🔓" if is_locked else "🔒"
+        self.btn_lock.style = discord.ButtonStyle.danger if is_locked else discord.ButtonStyle.secondary
 
-        # Detecta o estado inicial das permissões do canal criado
-        default_ow = channel.overwrites_for(channel.guild.default_role)
-        self.is_locked = default_ow.connect is False
-        self.is_hidden = default_ow.view_channel is False
-        self._sync_button_styles()
+        self.btn_hide.label = "Mostrar" if is_hidden else "Ocultar"
+        self.btn_hide.emoji = "👁️" if is_hidden else "🙈"
+        self.btn_hide.style = discord.ButtonStyle.primary if is_hidden else discord.ButtonStyle.secondary
 
-    def _sync_button_styles(self):
-        """Atualiza rótulos e cores dos botões de alternância."""
-        self.btn_lock.label = "Destrancar" if self.is_locked else "Trancar"
-        self.btn_lock.emoji = "🔓" if self.is_locked else "🔒"
-        self.btn_lock.style = discord.ButtonStyle.danger if self.is_locked else discord.ButtonStyle.secondary
+    async def _validate_interaction(self, interaction: discord.Interaction, requires_input: bool = False):
+        """Valida o canal, o dono no SQLite e o delay anti-spam. Retorna (channel, owner_id, trigger_id) ou None."""
+        channel = interaction.channel
+        if not isinstance(channel, discord.VoiceChannel):
+            await interaction.response.send_message("❌ Canal de voz inválido.", ephemeral=True)
+            return None
 
-        self.btn_hide.label = "Mostrar" if self.is_hidden else "Ocultar"
-        self.btn_hide.emoji = "👁️" if self.is_hidden else "🙈"
-        self.btn_hide.style = discord.ButtonStyle.primary if self.is_hidden else discord.ButtonStyle.secondary
+        active_call = self.cog._get_active_call(channel.id)
+        if not active_call:
+            await interaction.response.send_message("❌ Esta sala não está mais registrada no DVR.", ephemeral=True)
+            return None
 
-    async def _validate_click(self, interaction: discord.Interaction, requires_input: bool = False) -> bool:
-        """Valida se quem clicou é o dono e respeita o delay anti-spam."""
-        if interaction.user.id != self.owner_id:
+        owner_id = active_call["owner_id"]
+        trigger_id = active_call["trigger_id"]
+
+        if interaction.user.id != owner_id:
             await interaction.response.send_message(
                 "❌ Apenas o dono desta sala pode usar este painel.",
                 ephemeral=True
             )
-            return False
+            return None
 
         now = time.time()
-        if now - self._last_click < self.cog._button_cooldown:
+        last_click = self.cog._channel_button_cooldowns.get(channel.id, 0.0)
+        if now - last_click < self.cog._button_cooldown:
             await interaction.response.send_message(
                 "⏳ Aguarde um instante antes de clicar novamente.",
                 ephemeral=True
             )
-            return False
+            return None
 
-        if requires_input and self.waiting_input:
+        if requires_input and channel.id in self.cog._waiting_input_channels:
             await interaction.response.send_message(
                 "⏳ Já existe uma ação aguardando sua resposta no chat!",
                 ephemeral=True
             )
-            return False
+            return None
 
-        self._last_click = now
-        return True
+        self.cog._channel_button_cooldowns[channel.id] = now
+        return channel, owner_id, trigger_id
 
-    async def _refresh_panel(self, interaction: discord.Interaction = None):
-        """Atualiza a mensagem única do painel sem criar mensagens novas."""
-        self._sync_button_styles()
-        embed = self.cog._build_panel_embed(
-            self.channel, self.owner_id, self.is_locked, self.is_hidden
-        )
-        if interaction and not interaction.response.is_done():
-            await interaction.response.edit_message(embed=embed, view=self)
-        elif self.panel_message:
-            await self.panel_message.edit(embed=embed, view=self)
+    def _get_channel_flags(self, channel: discord.VoiceChannel) -> tuple[bool, bool]:
+        default_ow = channel.overwrites_for(channel.guild.default_role)
+        return (default_ow.connect is False), (default_ow.view_channel is False)
 
     # ─── BOTÃO 1: TRANCAR / DESTRANCAR ───
-    @discord.ui.button(label="Trancar", emoji="🔒", style=discord.ButtonStyle.secondary, row=0)
+    @discord.ui.button(
+        label="Trancar", emoji="🔒", style=discord.ButtonStyle.secondary, row=0, custom_id="dvr:lock"
+    )
     async def btn_lock(self, interaction: discord.Interaction, button: discord.ui.Button):
-        if not await self._validate_click(interaction):
+        ctx_data = await self._validate_interaction(interaction)
+        if not ctx_data:
             return
 
-        guild = self.channel.guild
-        self.is_locked = not self.is_locked
+        channel, owner_id, _ = ctx_data
+        guild = channel.guild
+        is_locked, is_hidden = self._get_channel_flags(channel)
+        novo_lock = not is_locked
 
-        overwrite = self.channel.overwrites_for(guild.default_role)
-        overwrite.connect = False if self.is_locked else None
+        overwrite = channel.overwrites_for(guild.default_role)
+        overwrite.connect = False if novo_lock else None
 
-        await self.channel.set_permissions(
+        await channel.set_permissions(
             guild.default_role,
             overwrite=overwrite,
-            reason=f"DVR: Sala {'trancada' if self.is_locked else 'destrancada'} pelo dono"
+            reason=f"DVR: Sala {'trancada' if novo_lock else 'destrancada'} pelo dono"
         )
-        await self._refresh_panel(interaction)
+
+        new_view = DVRControlView(self.cog, is_locked=novo_lock, is_hidden=is_hidden)
+        embed = self.cog._build_panel_embed(channel, owner_id, novo_lock, is_hidden)
+        await interaction.response.edit_message(embed=embed, view=new_view)
 
     # ─── BOTÃO 2: OCULTAR / MOSTRAR ───
-    @discord.ui.button(label="Ocultar", emoji="🙈", style=discord.ButtonStyle.secondary, row=0)
+    @discord.ui.button(
+        label="Ocultar", emoji="🙈", style=discord.ButtonStyle.secondary, row=0, custom_id="dvr:hide"
+    )
     async def btn_hide(self, interaction: discord.Interaction, button: discord.ui.Button):
-        if not await self._validate_click(interaction):
+        ctx_data = await self._validate_interaction(interaction)
+        if not ctx_data:
             return
 
-        guild = self.channel.guild
-        self.is_hidden = not self.is_hidden
+        channel, owner_id, _ = ctx_data
+        guild = channel.guild
+        is_locked, is_hidden = self._get_channel_flags(channel)
+        novo_hide = not is_hidden
 
-        overwrite = self.channel.overwrites_for(guild.default_role)
-        overwrite.view_channel = False if self.is_hidden else None
+        overwrite = channel.overwrites_for(guild.default_role)
+        overwrite.view_channel = False if novo_hide else None
 
-        await self.channel.set_permissions(
+        await channel.set_permissions(
             guild.default_role,
             overwrite=overwrite,
-            reason=f"DVR: Sala {'ocultada' if self.is_hidden else 'exibida'} pelo dono"
+            reason=f"DVR: Sala {'ocultada' if novo_hide else 'exibida'} pelo dono"
         )
-        await self._refresh_panel(interaction)
+
+        new_view = DVRControlView(self.cog, is_locked=is_locked, is_hidden=novo_hide)
+        embed = self.cog._build_panel_embed(channel, owner_id, is_locked, novo_hide)
+        await interaction.response.edit_message(embed=embed, view=new_view)
 
     # ─── BOTÃO 3: RENOMEAR SALA ───
-    @discord.ui.button(label="Renomear", emoji="✏️", style=discord.ButtonStyle.secondary, row=0)
+    @discord.ui.button(
+        label="Renomear", emoji="✏️", style=discord.ButtonStyle.secondary, row=0, custom_id="dvr:rename"
+    )
     async def btn_rename(self, interaction: discord.Interaction, button: discord.ui.Button):
-        if not await self._validate_click(interaction, requires_input=True):
+        ctx_data = await self._validate_interaction(interaction, requires_input=True)
+        if not ctx_data:
             return
+
+        channel, owner_id, trigger_id = ctx_data
+        panel_msg = interaction.message
 
         # Proteção contra o limite da API do Discord (2 renomeações a cada 10 min por canal)
         now = time.time()
-        self._rename_timestamps = [t for t in self._rename_timestamps if now - t < 600]
-        if len(self._rename_timestamps) >= 2:
-            restante = int(600 - (now - self._rename_timestamps[0]))
+        timestamps = [t for t in self.cog._channel_rename_timestamps.get(channel.id, []) if now - t < 600]
+        self.cog._channel_rename_timestamps[channel.id] = timestamps
+
+        if len(timestamps) >= 2:
+            restante = int(600 - (now - timestamps[0]))
             minutos = max(1, (restante + 59) // 60)
             return await interaction.response.send_message(
                 f"⚠️ O Discord limita a troca de nome a **2 vezes a cada 10 minutos**. Tente novamente em ~{minutos} min.",
                 ephemeral=True
             )
 
-        self.waiting_input = True
+        self.cog._waiting_input_channels.add(channel.id)
         try:
             await interaction.response.send_message(
                 '✏️ **Digite o novo nome da sala no chat abaixo** (30s):\n'
@@ -472,7 +552,7 @@ class DVRControlView(discord.ui.View):
             )
 
             def check(m: discord.Message):
-                return m.channel.id == self.channel.id and m.author.id == self.owner_id and not m.author.bot
+                return m.channel.id == channel.id and m.author.id == owner_id and not m.author.bot
 
             msg = await self.cog.bot.wait_for("message", timeout=self.cog._input_timeout, check=check)
             novo_nome = msg.content.strip()[:100]
@@ -485,48 +565,58 @@ class DVRControlView(discord.ui.View):
             if not novo_nome:
                 return await interaction.followup.send("❌ Nome inválido.", ephemeral=True)
 
-            self._rename_timestamps.append(time.time())
+            self.cog._channel_rename_timestamps.setdefault(channel.id, []).append(time.time())
 
-            # Posiciona a sala personalizada no topo da categoria (logo abaixo do canal gatilho)
             target_position = None
-            if self.channel.category:
-                trigger_ch = self.channel.guild.get_channel(self.trigger_id)
-                if trigger_ch and trigger_ch.category_id == self.channel.category_id:
+            if channel.category:
+                trigger_ch = channel.guild.get_channel(trigger_id)
+                if trigger_ch and trigger_ch.category_id == channel.category_id:
                     target_position = trigger_ch.position + 1
 
             try:
                 if target_position is not None:
-                    await self.channel.edit(
+                    await channel.edit(
                         name=novo_nome,
                         position=target_position,
                         reason=f"DVR: Renomeado por {interaction.user.display_name}"
                     )
                 else:
-                    await self.channel.edit(
+                    await channel.edit(
                         name=novo_nome,
                         reason=f"DVR: Renomeado por {interaction.user.display_name}"
                     )
             except Exception:
-                await self.channel.edit(
+                await channel.edit(
                     name=novo_nome,
                     reason=f"DVR: Renomeado por {interaction.user.display_name}"
                 )
 
-            await self._refresh_panel()
+            if panel_msg:
+                is_locked, is_hidden = self._get_channel_flags(channel)
+                new_view = DVRControlView(self.cog, is_locked=is_locked, is_hidden=is_hidden)
+                embed = self.cog._build_panel_embed(channel, owner_id, is_locked, is_hidden)
+                await panel_msg.edit(embed=embed, view=new_view)
+
             await interaction.followup.send(f"✅ Nome da sala alterado para **{novo_nome}**.", ephemeral=True)
 
         except asyncio.TimeoutError:
             await interaction.followup.send("⌛ Tempo esgotado para digitar o novo nome.", ephemeral=True)
         finally:
-            self.waiting_input = False
+            self.cog._waiting_input_channels.discard(channel.id)
 
     # ─── BOTÃO 4: LIMITE DE MEMBROS / EXPULSAR ───
-    @discord.ui.button(label="Limite / Expulsar", emoji="👥", style=discord.ButtonStyle.secondary, row=1)
+    @discord.ui.button(
+        label="Limite / Expulsar", emoji="👥", style=discord.ButtonStyle.secondary, row=1, custom_id="dvr:limit_kick"
+    )
     async def btn_limit_kick(self, interaction: discord.Interaction, button: discord.ui.Button):
-        if not await self._validate_click(interaction, requires_input=True):
+        ctx_data = await self._validate_interaction(interaction, requires_input=True)
+        if not ctx_data:
             return
 
-        self.waiting_input = True
+        channel, owner_id, _ = ctx_data
+        panel_msg = interaction.message
+
+        self.cog._waiting_input_channels.add(channel.id)
         try:
             await interaction.response.send_message(
                 "👥 **Envie no chat abaixo** (30s):\n"
@@ -536,7 +626,7 @@ class DVRControlView(discord.ui.View):
             )
 
             def check(m: discord.Message):
-                return m.channel.id == self.channel.id and m.author.id == self.owner_id and not m.author.bot
+                return m.channel.id == channel.id and m.author.id == owner_id and not m.author.bot
 
             msg = await self.cog.bot.wait_for("message", timeout=self.cog._input_timeout, check=check)
             conteudo = msg.content.strip()
@@ -549,9 +639,9 @@ class DVRControlView(discord.ui.View):
             # 1. Se marcou alguém -> Expulsa da call
             if msg.mentions:
                 alvo = msg.mentions[0]
-                if alvo.id == self.owner_id:
+                if alvo.id == owner_id:
                     return await interaction.followup.send("❌ Você não pode expulsar a si mesmo.", ephemeral=True)
-                if alvo not in self.channel.members:
+                if alvo not in channel.members:
                     return await interaction.followup.send(f"❌ **{alvo.display_name}** não está nesta call.", ephemeral=True)
 
                 await alvo.move_to(None, reason=f"DVR: Expulso da call por {interaction.user.display_name}")
@@ -561,11 +651,16 @@ class DVRControlView(discord.ui.View):
             if conteudo.isdigit():
                 limite = int(conteudo)
                 if 0 <= limite <= 99:
-                    await self.channel.edit(
+                    await channel.edit(
                         user_limit=limite,
                         reason=f"DVR: Limite alterado para {limite} por {interaction.user.display_name}"
                     )
-                    await self._refresh_panel()
+                    if panel_msg:
+                        is_locked, is_hidden = self._get_channel_flags(channel)
+                        new_view = DVRControlView(self.cog, is_locked=is_locked, is_hidden=is_hidden)
+                        embed = self.cog._build_panel_embed(channel, owner_id, is_locked, is_hidden)
+                        await panel_msg.edit(embed=embed, view=new_view)
+
                     texto_limite = f"{limite} membros" if limite > 0 else "Ilimitado"
                     return await interaction.followup.send(
                         f"✅ Limite da sala definido para **{texto_limite}**.",
@@ -581,15 +676,21 @@ class DVRControlView(discord.ui.View):
         except asyncio.TimeoutError:
             await interaction.followup.send("⌛ Tempo esgotado.", ephemeral=True)
         finally:
-            self.waiting_input = False
+            self.cog._waiting_input_channels.discard(channel.id)
 
     # ─── BOTÃO 5: PASSAR LÍDER ───
-    @discord.ui.button(label="Passar Líder", emoji="👑", style=discord.ButtonStyle.secondary, row=1)
+    @discord.ui.button(
+        label="Passar Líder", emoji="👑", style=discord.ButtonStyle.secondary, row=1, custom_id="dvr:transfer"
+    )
     async def btn_transfer_owner(self, interaction: discord.Interaction, button: discord.ui.Button):
-        if not await self._validate_click(interaction, requires_input=True):
+        ctx_data = await self._validate_interaction(interaction, requires_input=True)
+        if not ctx_data:
             return
 
-        self.waiting_input = True
+        channel, owner_id, _ = ctx_data
+        panel_msg = interaction.message
+
+        self.cog._waiting_input_channels.add(channel.id)
         try:
             await interaction.response.send_message(
                 "👑 **Marque (`@usuario`) no chat abaixo** a pessoa da call que será o novo dono da sala (30s):",
@@ -597,7 +698,7 @@ class DVRControlView(discord.ui.View):
             )
 
             def check(m: discord.Message):
-                return m.channel.id == self.channel.id and m.author.id == self.owner_id and not m.author.bot
+                return m.channel.id == channel.id and m.author.id == owner_id and not m.author.bot
 
             msg = await self.cog.bot.wait_for("message", timeout=self.cog._input_timeout, check=check)
 
@@ -613,18 +714,16 @@ class DVRControlView(discord.ui.View):
 
             if novo_dono.bot:
                 return await interaction.followup.send("❌ Você não pode passar a liderança para um bot.", ephemeral=True)
-            if novo_dono.id == self.owner_id:
+            if novo_dono.id == owner_id:
                 return await interaction.followup.send("❌ Você já é o dono desta sala.", ephemeral=True)
-            if novo_dono not in self.channel.members:
+            if novo_dono not in channel.members:
                 return await interaction.followup.send(
                     f"❌ **{novo_dono.display_name}** precisa estar conectado na call para virar o líder.",
                     ephemeral=True
                 )
 
-            # Atualiza dono na memória, no SQLite e garante acesso explícito ao canal
-            self.owner_id = novo_dono.id
-            self.cog._update_call_owner(self.channel.id, novo_dono.id)
-            await self.channel.set_permissions(
+            self.cog._update_call_owner(channel.id, novo_dono.id)
+            await channel.set_permissions(
                 novo_dono,
                 view_channel=True,
                 connect=True,
@@ -633,13 +732,18 @@ class DVRControlView(discord.ui.View):
                 reason="DVR: Novo dono da sala"
             )
 
-            await self._refresh_panel()
+            if panel_msg:
+                is_locked, is_hidden = self._get_channel_flags(channel)
+                new_view = DVRControlView(self.cog, is_locked=is_locked, is_hidden=is_hidden)
+                embed = self.cog._build_panel_embed(channel, novo_dono.id, is_locked, is_hidden)
+                await panel_msg.edit(embed=embed, view=new_view)
+
             await interaction.followup.send(f"👑 Liderança da sala transferida para {novo_dono.mention}!", ephemeral=True)
 
         except asyncio.TimeoutError:
             await interaction.followup.send("⌛ Tempo esgotado para marcar o novo líder.", ephemeral=True)
         finally:
-            self.waiting_input = False
+            self.cog._waiting_input_channels.discard(channel.id)
 
 
 async def setup(bot: commands.Bot):
