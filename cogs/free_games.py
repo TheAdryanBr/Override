@@ -782,6 +782,7 @@ class FreeGamesMonitor(commands.Cog):
         store_key, store_url = self._detect_store_and_url(message, embed)
         game_name = self._extract_game_name(embed)
         app_id = self._extract_appid(urls, full_text)
+        skip_cache: bool = False
 
         cache_key = f"{store_key}:{self._normalize_name(game_name)}"
         if self._is_cached(cache_key):
@@ -946,7 +947,44 @@ class FreeGamesMonitor(commands.Cog):
                 await interaction.response.send_message(
                     "❌ Não foi possível configurar o canal agora.", ephemeral=True
                 )
+    # ─── COMANDO TEMPORÁRIO DE TESTE (REMOVER DEPOIS) ───
 
+    @commands.command(name="garimpo")
+    async def garimpo_test(self, ctx: commands.Context, message_id: int):
+        try:
+            from utils import OWNER_ID
+        except ImportError:
+            OWNER_ID = None
+
+        if OWNER_ID and ctx.author.id != OWNER_ID:
+            return
+
+        source_channel = self.bot.get_channel(SOURCE_CHANNEL_ID)
+        if not isinstance(source_channel, discord.TextChannel):
+            await ctx.send("❌ Não consegui acessar o canal fonte.")
+            return
+
+        try:
+            msg = await source_channel.fetch_message(message_id)
+        except discord.NotFound:
+            await ctx.send("❌ Mensagem não encontrada nesse canal fonte.")
+            return
+        except discord.Forbidden:
+            await ctx.send("❌ Sem permissão para ler mensagens do canal fonte.")
+            return
+
+        if not msg.embeds:
+            await ctx.send("⚠️ Essa mensagem não tem embed.")
+            return
+
+        await ctx.send(f"🧪 Testando mensagem `{msg.id}`...")
+        for embed in msg.embeds:
+            await self._process_embed(msg, embed, skip_cache=True)
+        await ctx.send("✅ Teste concluído (sem salvar no cache).")
+
+
+async def setup(bot: commands.Bot):
+    await bot.add_cog(FreeGamesMonitor(bot))
 
 async def setup(bot: commands.Bot):
     await bot.add_cog(FreeGamesMonitor(bot))
