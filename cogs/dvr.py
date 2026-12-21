@@ -592,3 +592,312 @@ class DVRControlView(discord.ui.View):
                 ephemeral=True,
                 delete_after=10
             )
+            return None
+
+        if requires_input and channel.id in self.cog._waiting_input_channels:
+            await interaction.response.send_message(
+                "⏳ Já existe uma ação aguardando sua resposta no chat!",
+                ephemeral=True,
+                delete_after=10
+            )
+            return None
+
+        self.cog._channel_button_cooldowns[channel.id] = now
+        return channel, owner_id, trigger_id
+
+    def _get_channel_flags(self, channel: discord.VoiceChannel) -> tuple[bool, bool]:
+        default_ow = channel.overwrites_for(channel.guild.default_role)
+        return (default_ow.connect is False), (default_ow.view_channel is False)
+
+    async def _cleanup_prompt(self, interaction: discord.Interaction):
+        if interaction.response.is_done():
+            try:
+                await interaction.delete_original_response()
+            except Exception:
+                pass
+
+    # ─── BOTÃO 1: TRANCAR / DESTRANCAR ───
+    @discord.ui.button(
+        label="Trancar", emoji="🔒", style=discord.ButtonStyle.secondary, row=0, custom_id="dvr:lock"
+    )
+    async def btn_lock(self, interaction: discord.Interaction, button: discord.ui.Button):
+        ctx_data = await self._validate_interaction(interaction)
+        if not ctx_data:
+            return
+
+        channel, owner_id, _ = ctx_data
+        guild = channel.guild
+        is_locked, is_hidden = self._get_channel_flags(channel)
+        novo_lock = not is_locked
+
+        overwrite = channel.overwrites_for(guild.default_role)
+        overwrite.connect = False if novo_lock else None
+
+        await channel.set_permissions(
+            guild.default_role,
+            overwrite=overwrite,
+            reason=f"DVR: Sala {'trancada' if novo_lock else 'destrancada'} pelo dono"
+        )
+
+        new_view = DVRControlView(self.cog, is_locked=novo_lock, is_hidden=is_hidden)
+        embed = self.cog._build_panel_embed(channel, owner_id, novo_lock, is_hidden)
+        await interaction.response.edit_message(embed=embed, view=new_view)
+
+    # ─── BOTÃO 2: OCULTAR / MOSTRAR ───
+    @discord.ui.button(
+        label="Ocultar", emoji="🙈", style=discord.ButtonStyle.secondary, row=0, custom_id="dvr:hide"
+    )
+    async def btn_hide(self, interaction: discord.Interaction, button: discord.ui.Button):
+        ctx_data = await self._validate_interaction(interaction)
+        if not ctx_data:
+            return
+
+        channel, owner_id, _ = ctx_data
+        guild = channel.guild
+        is_locked, is_hidden = self._get_channel_flags(channel)
+        novo_hide = not is_hidden
+
+        overwrite = channel.overwrites_for(guild.default_role)
+        overwrite.view_channel = False if novo_hide else None
+
+        await channel.set_permissions(
+            guild.default_role,
+            overwrite=overwrite,
+            reason=f"DVR: Sala {'ocultada' if novo_hide else 'exibida'} pelo dono"
+        )
+
+        new_view = DVRControlView(self.cog, is_locked=is_locked, is_hidden=novo_hide)
+        embed = self.cog._build_panel_embed(channel, owner_id, is_locked, novo_hide)
+        await interaction.response.edit_message(embed=embed, view=new_view)
+
+    # ─── BOTÃO 3: RENOMEAR SALA ───
+    @discord.ui.button(
+        label="Renomear", emoji="✏️", style=discord.ButtonStyle.secondary, row=0, custom_id="dvr:rename"
+    )
+    async def btn_rename(self, interaction: discord.Interaction, button: discord.ui.Button):
+        ctx_data = await self._validate_interaction(interaction, requires_input=True)
+        if not ctx_data:
+            return
+
+        channel, owner_id, trigger_id = ctx_data
+        panel_msg = interaction.message
+
+        now = time.time()
+        timestamps = [t for t in self.cog._channel_rename_timestamps.get(channel.id, []) if now - t < 600]
+        self.cog._channel_rename_timestamps[channel.id] = timestamps
+
+        if len(timestamps) >= 2:
+            restante = int(600 - (now - timestamps[0]))
+            minutos = max(1, (restante + 59) // 60)
+            return await interaction.response.send_message(
+                f"⚠️ O Discord limita a troca de nome a **2 vezes a cada 10 minutos**. Tente novamente em ~{minutos} min.",
+                ephemeral=True,
+                delete_after=10
+            )
+
+        self.cog._waiting_input_channels.add(channel.id)
+        try:
+            await interaction.response.send_message(
+                '✏️ **Digite o novo nome da sala no chat abaixo** (30s):\n'
+                'Exemplos: `✧ 𝐋𝐨𝐛𝐛𝐲 : Ranked` ou `✧ 𝐋𝐨𝐛𝐛𝐲 : Duo`',
+                ephemeral=True
+            )
+
+            def check(m: discord.Message):
+                return m.channel.id == channel.id and m.author.id == owner_id and not m.author.bot
+
+            msg = await self.cog.bot.wait_for("message", timeout=self.cog._input_timeout, check=check)
+            novo_nome = msg.content.strip()[:100]
+
+            try:
+                await msg.delete()
+            except Exception:
+                pass
+
+            if not novo_nome:
+                return await interaction.followup.send("❌ Nome inválido.", ephemeral=True)
+
+            self.cog._channel_rename_timestamps.setdefault(channel.id, []).append(time.time())
+
+            target_position = None
+            if channel.category:
+                trigger_ch = channel.guild.get_channel(trigger_id)
+                if trigger_ch and trigger_ch.category_id == channel.category_id:
+                    target_position = trigger_ch.position + 1
+
+            try:
+                if target_position is not None:
+                    await channel.edit(
+                        name=novo_nome,
+                        position=target_position,
+                        reason=f"DVR: Renomeado por {interaction.user.display_name}"
+                    )
+                else:
+                    await channel.edit(
+                        name=novo_nome,
+                        reason=f"DVR: Renomeado por {interaction.user.display_name}"
+                    )
+            except Exception:
+                await channel.edit(
+                    name=novo_nome,
+                    reason=f"DVR: Renomeado por {interaction.user.display_name}"
+                )
+
+            if panel_msg:
+                is_locked, is_hidden = self._get_channel_flags(channel)
+                new_view = DVRControlView(self.cog, is_locked=is_locked, is_hidden=is_hidden)
+                embed = self.cog._build_panel_embed(channel, owner_id, is_locked, is_hidden)
+                await panel_msg.edit(embed=embed, view=new_view)
+
+            await interaction.followup.send(f"✅ Nome da sala alterado para **{novo_nome}**.", ephemeral=True)
+
+        except asyncio.TimeoutError:
+            await interaction.followup.send("⌛ Tempo esgotado para digitar o novo nome.", ephemeral=True)
+        finally:
+            await self._cleanup_prompt(interaction)
+            self.cog._waiting_input_channels.discard(channel.id)
+
+    # ─── BOTÃO 4: LIMITE DE MEMBROS / EXPULSAR ───
+    @discord.ui.button(
+        label="Limite / Expulsar", emoji="👥", style=discord.ButtonStyle.secondary, row=1, custom_id="dvr:limit_kick"
+    )
+    async def btn_limit_kick(self, interaction: discord.Interaction, button: discord.ui.Button):
+        ctx_data = await self._validate_interaction(interaction, requires_input=True)
+        if not ctx_data:
+            return
+
+        channel, owner_id, _ = ctx_data
+        panel_msg = interaction.message
+
+        self.cog._waiting_input_channels.add(channel.id)
+        try:
+            await interaction.response.send_message(
+                "👥 **Envie no chat abaixo** (30s):\n"
+                "• Um **número** (`0` a `99`) para definir o limite de membros (`0` = sem limite)\n"
+                "• Ou **@marque** alguém da call para expulsar da sala",
+                ephemeral=True
+            )
+
+            def check(m: discord.Message):
+                return m.channel.id == channel.id and m.author.id == owner_id and not m.author.bot
+
+            msg = await self.cog.bot.wait_for("message", timeout=self.cog._input_timeout, check=check)
+            conteudo = msg.content.strip()
+
+            try:
+                await msg.delete()
+            except Exception:
+                pass
+
+            if msg.mentions:
+                alvo = msg.mentions[0]
+                if alvo.id == owner_id:
+                    return await interaction.followup.send("❌ Você não pode expulsar a si mesmo.", ephemeral=True)
+                if alvo not in channel.members:
+                    return await interaction.followup.send(f"❌ **{alvo.display_name}** não está nesta call.", ephemeral=True)
+
+                await alvo.move_to(None, reason=f"DVR: Expulso da call por {interaction.user.display_name}")
+                return await interaction.followup.send(f"👢 {alvo.mention} foi expulso da sala.", ephemeral=True)
+
+            if conteudo.isdigit():
+                limite = int(conteudo)
+                if 0 <= limite <= 99:
+                    await channel.edit(
+                        user_limit=limite,
+                        reason=f"DVR: Limite alterado para {limite} por {interaction.user.display_name}"
+                    )
+                    if panel_msg:
+                        is_locked, is_hidden = self._get_channel_flags(channel)
+                        new_view = DVRControlView(self.cog, is_locked=is_locked, is_hidden=is_hidden)
+                        embed = self.cog._build_panel_embed(channel, owner_id, is_locked, is_hidden)
+                        await panel_msg.edit(embed=embed, view=new_view)
+
+                    texto_limite = f"{limite} membros" if limite > 0 else "Ilimitado"
+                    return await interaction.followup.send(
+                        f"✅ Limite da sala definido para **{texto_limite}**.",
+                        ephemeral=True
+                    )
+                return await interaction.followup.send("❌ Escolha um número entre **0** e **99**.", ephemeral=True)
+
+            await interaction.followup.send(
+                "❌ Entrada inválida. Envie um **número** (`0` a `99`) ou **@marque** quem deseja expulsar.",
+                ephemeral=True
+            )
+
+        except asyncio.TimeoutError:
+            await interaction.followup.send("⌛ Tempo esgotado.", ephemeral=True)
+        finally:
+            await self._cleanup_prompt(interaction)
+            self.cog._waiting_input_channels.discard(channel.id)
+
+    # ─── BOTÃO 5: PASSAR LÍDER ───
+    @discord.ui.button(
+        label="Passar Líder", emoji="👑", style=discord.ButtonStyle.secondary, row=1, custom_id="dvr:transfer"
+    )
+    async def btn_transfer_owner(self, interaction: discord.Interaction, button: discord.ui.Button):
+        ctx_data = await self._validate_interaction(interaction, requires_input=True)
+        if not ctx_data:
+            return
+
+        channel, owner_id, _ = ctx_data
+        panel_msg = interaction.message
+
+        self.cog._waiting_input_channels.add(channel.id)
+        try:
+            await interaction.response.send_message(
+                "👑 **Marque (`@usuario`) no chat abaixo** a pessoa da call que será o novo dono da sala (30s):",
+                ephemeral=True
+            )
+
+            def check(m: discord.Message):
+                return m.channel.id == channel.id and m.author.id == owner_id and not m.author.bot
+
+            msg = await self.cog.bot.wait_for("message", timeout=self.cog._input_timeout, check=check)
+
+            try:
+                await msg.delete()
+            except Exception:
+                pass
+
+            if not msg.mentions:
+                return await interaction.followup.send("❌ Você precisa **@marcar** alguém no chat.", ephemeral=True)
+
+            novo_dono = msg.mentions[0]
+
+            if novo_dono.bot:
+                return await interaction.followup.send("❌ Você não pode passar a liderança para um bot.", ephemeral=True)
+            if novo_dono.id == owner_id:
+                return await interaction.followup.send("❌ Você já é o dono desta sala.", ephemeral=True)
+            if novo_dono not in channel.members:
+                return await interaction.followup.send(
+                    f"❌ **{novo_dono.display_name}** precisa estar conectado na call para virar o líder.",
+                    ephemeral=True
+                )
+
+            self.cog._update_call_owner(channel.id, novo_dono.id)
+            await channel.set_permissions(
+                novo_dono,
+                view_channel=True,
+                connect=True,
+                speak=True,
+                manage_channels=False,
+                reason="DVR: Novo dono da sala"
+            )
+
+            if panel_msg:
+                is_locked, is_hidden = self._get_channel_flags(channel)
+                new_view = DVRControlView(self.cog, is_locked=is_locked, is_hidden=is_hidden)
+                embed = self.cog._build_panel_embed(channel, novo_dono.id, is_locked, is_hidden)
+                await panel_msg.edit(embed=embed, view=new_view)
+
+            await interaction.followup.send(f"👑 Liderança da sala transferida para {novo_dono.mention}!", ephemeral=True)
+
+        except asyncio.TimeoutError:
+            await interaction.followup.send("⌛ Tempo esgotado para marcar o novo líder.", ephemeral=True)
+        finally:
+            await self._cleanup_prompt(interaction)
+            self.cog._waiting_input_channels.discard(channel.id)
+
+
+async def setup(bot: commands.Bot):
+    await bot.add_cog(DVRCog(bot))
