@@ -94,30 +94,47 @@ class OfferPreviewView(discord.ui.View):
                 child.disabled = True
 
     async def on_timeout(self) -> None:
-        self._disable_all()
         if self.message:
             try:
-                await self.message.edit(view=self)
+                await self.message.delete()
             except Exception:
-                pass
+                try:
+                    self._disable_all()
+                    await self.message.edit(view=self)
+                except Exception:
+                    pass
 
     @discord.ui.button(label="✅ Enviar", style=discord.ButtonStyle.success)
     async def btn_send(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
-        await interaction.response.defer(ephemeral=True)
-        self._disable_all()
-        await interaction.edit_original_response(view=self)
+        await interaction.response.defer()
+        self.stop()
+        self.message = None
+
+        # Apaga a prévia efêmera na hora (evita clique duplo e limpa o chat)
+        try:
+            await interaction.delete_original_response()
+        except discord.HTTPException:
+            pass
 
         sent, skipped, failed, logs = await broadcast_offer(self.bot, self.store, self.offer)
-        report = [
-            f"📣 **Disparo concluído** ({MODE_LABELS[self.offer.mode]})",
-            f"• Enviados: `{sent}` | Sem permissão/inválido: `{skipped}` | Falhas: `{failed}`",
-        ]
-        if logs:
-            report.append("\n" + "\n".join(logs[:15]))
-            if len(logs) > 15:
-                report.append(f"… e mais {len(logs) - 15} servidor(es).")
+        print(
+            f"[GEP] Disparo ({MODE_LABELS[self.offer.mode]}): "
+            f"enviados={sent} pulados={skipped} falhas={failed}"
+        )
+        for line in logs:
+            print(f"[GEP]   {line}")
 
-        await interaction.followup.send("\n".join(report), ephemeral=True)
+        # Só avisa no Discord se houver falha ou nenhum servidor elegível
+        if sent == 0 or failed > 0:
+            err_lines = [
+                f"⚠️ Problema no disparo ({MODE_LABELS[self.offer.mode]}): "
+                f"enviados={sent}, pulados={skipped}, falhas={failed}."
+            ]
+            err_lines.extend(logs[:5])
+            try:
+                await interaction.followup.send("\n".join(err_lines), ephemeral=True)
+            except discord.HTTPException:
+                pass
 
     @discord.ui.button(label="🔁 Trocar destino", style=discord.ButtonStyle.primary)
     async def btn_toggle(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
@@ -130,9 +147,13 @@ class OfferPreviewView(discord.ui.View):
 
     @discord.ui.button(label="❌ Cancelar", style=discord.ButtonStyle.danger)
     async def btn_cancel(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
-        self._disable_all()
-        await interaction.response.edit_message(content="❌ Envio cancelado.", view=self)
-
+        await interaction.response.defer()
+        self.stop()
+        self.message = None
+        try:
+            await interaction.delete_original_response()
+        except discord.HTTPException:
+            pass
 
 class PromoEmbed(commands.Cog):
     def __init__(self, bot: commands.Bot):
