@@ -95,6 +95,20 @@ class OverrideBot(commands.Bot):
                 # Ignora arquivos que não sejam .py ou que comecem com _ ou .
                 if file.endswith(".py") and not file.startswith(("_", ".")):
                     cog_files.append(f"cogs.{file[:-3]}")
+        
+        cog_files = []
+        if os.path.exists(cogs_dir):
+            for file in sorted(os.listdir(cogs_dir)):
+                # Ignora arquivos que não sejam .py ou que comecem com _ ou .
+                if file.endswith(".py") and not file.startswith(("_", ".")):
+                    cog_files.append(f"cogs.{file[:-3]}")
+
+        # Cogs agrupados na subpasta cogs/gep/
+        gep_dir = os.path.join(cogs_dir, "gep")
+        if os.path.isdir(gep_dir):
+            for file in sorted(os.listdir(gep_dir)):
+                if file.endswith(".py") and not file.startswith(("_", ".")):
+                    cog_files.append(f"cogs.gep.{file[:-3]}")
                     
         # Códigos de cores ANSI para o terminal
         COLOR_GREEN = "\033[92m"

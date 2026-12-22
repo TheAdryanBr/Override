@@ -7,11 +7,6 @@ from discord.ext import commands
 
 # Imports das lógicas de cada cog/módulo
 # (Certifique-se de que a função existe no arquivo original)
-try:
-    from cogs.promo import run_promo_command
-except ImportError:
-    async def run_promo_command(interaction: discord.Interaction, codigo: str):
-        await interaction.response.send_message(f"🎉 Lógica de Promo: {codigo}", ephemeral=True)
 
 # Tenta carregar o gerenciador de configurações por servidor
 try:
