@@ -1,71 +1,54 @@
 {
-  "1213316038805164093": {
+  "1505443876582854818": {
     "counters": [
       {
-        "channel_id": 1464001032789950567,
-        "mode": "role",
-        "name_format": "Lobby: {count}",
-        "role_id": 1213324989202309220
+        "channel_id": 1506212808495337524,
+        "role_id": 1505473777952358441,
+        "name_format": "✧ 𝐋𝐨𝐛𝐛𝐲 : {count}"
       },
       {
-        "channel_id": 1464009157324836987,
-        "mode": "role",
-        "name_format": "lobby: {count}",
-        "role_id": 1213324989202309220
+        "channel_id": 1506212825800904774,
+        "role_id": 1505475030757150772,
+        "name_format": "✧ 𝐁𝐨𝐭 : {count}"
+      }
+    ]
+  },
+  "1426471234647883809": {
+    "counters": [
+      {
+        "channel_id": 1536002470642196480,
+        "role_id": "ALL",
+        "name_format": "✧ 𝐀𝐥𝐥 𝐌𝐞𝐦𝐛𝐞𝐫𝐬 : {count}"
       },
       {
-        "channel_id": 1464010022194381035,
-        "mode": "role",
-        "name_format": "bots: {count}",
-        "role_id": 1213324989202309220
+        "channel_id": 1536002472156602368,
+        "role_id": 1514672791327215738,
+        "name_format": "✧ 𝐌𝐞𝐦𝐛𝐞𝐫𝐬 : {count}"
       },
       {
-        "channel_id": 1464010343645708423,
-        "mode": "role",
-        "name_format": "bots {count}",
-        "role_id": 1213323968594059274
+        "channel_id": 1536002473674674216,
+        "role_id": 1523493888101318706,
+        "name_format": "✧ 𝐁𝐨𝐭𝐬 : {count}"
+      }
+    ],
+    "category_id": 1536002469216260106
+  },
+  "1507507772093370570": {
+    "counters": [
+      {
+        "channel_id": 1536024406315372574,
+        "role_id": "ALL",
+        "name_format": "✧ 𝐀𝐥𝐥 𝐌𝐞𝐦𝐛𝐞𝐫𝐬 : {count}"
       },
       {
-        "channel_id": 1464130642974347274,
-        "mode": "role",
-        "name_format": "𝐋𝐨𝐛𝐛𝐲 ꞉ {count}",
-        "role_id": 1213324989202309220
+        "channel_id": 1536024407774859275,
+        "role_id": 1507507772093370570,
+        "name_format": "✧ 𝐌𝐞𝐦𝐛𝐞𝐫𝐬 : {count}"
       },
       {
-        "channel_id": 1464132091511050294,
-        "mode": "all",
-        "name_format": "𝐀𝐥𝐥 𝐌𝐞𝐦𝐛𝐞𝐫𝐬 ꞉ {count}",
-        "role_id": 0
-      },
-      {
-        "channel_id": 1464132093331116065,
-        "mode": "humans",
-        "name_format": "𝐌𝐞𝐦𝐛𝐞𝐫𝐬 ꞉ {count}",
-        "role_id": 0
-      },
-      {
-        "channel_id": 1464132094635806751,
-        "mode": "bots",
-        "name_format": "𝐁𝐨𝐭𝐬 ꞉ {count}",
-        "role_id": 0
-      },
-      {
-        "channel_id": 1464132093339766967,
-        "mode": "all",
-        "name_format": "𝐀𝐥𝐥 𝐌𝐞𝐦𝐛𝐞𝐫𝐬 ꞉ {count}",
-        "role_id": 0
-      },
-      {
-        "channel_id": 1464132094782345356,
-        "mode": "humans",
-        "name_format": "✧ 𝐋𝐨𝐛𝐛𝐲 ꞉ {count}",
-        "role_id": 0
-      },
-      {
-        "channel_id": 1464132096619708470,
-        "mode": "bots",
-        "name_format": "✧ 𝐁𝐨𝐭𝐬 ꞉ {count}",
-        "role_id": 0
+        "channel_id": 1536024409179947140,
+        "role_id": 1520554246343233667,
+        "name_format": "✧ 𝐁𝐨𝐭𝐬 : {count}"
       }
     ]
   }
