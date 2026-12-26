@@ -1,0 +1,154 @@
+:- dynamic local/1.
+:- dynamic possui/1.
+:- dynamic item/2.
+:- dynamic moedas/1.
+
+
+:- initialization(
+    write('========================================================='), nl,
+    write('              O roubo do jutsu secreto                   '), nl,
+    write('========================================================='), nl,
+    write('Recentemente nossos ninjas de reconhecimento acharam um dojo escondido perto da floresta.'), nl,
+    write('Seu objetivo é roubar um pergaminho com um jutsu secreto.'), nl,
+    write('Para isso, você deve viajar até o dojo inimigo escondido depois da floresta.'), nl,
+    write('Então se infiltar no dojo, chegar até a sala principal, rouba o pergaminho secreto e escapar com vida.'), nl,
+    write('Boa sorte ninja, você vai precisar.'), nl,
+    write('Comandos: ir_para(local). | pegar(item). | treinar. | entregar(item). | olhar.'), nl,
+    write('Digite "rodar." para iniciar o RPG.'), nl, nl
+                 ).
+
+
+
+%=========================================================
+%                           Mapa
+%=========================================================
+
+% Sua cidade.
+
+acessivel(casa, rua).
+acessivel(rua, casa).
+
+acessivel(rua, dojo).
+acessivel(dojo, rua).
+
+acessivel(rua, loja).
+acessivel(loja, rua).
+
+acessivel(rua, portao).
+acessivel(portao, rua).
+
+% Caminho até o inimigo.
+
+acessivel(portao, floresta) :- possui(bomba_fumaca).
+acessivel(floresta, portao) :- possui(bomba_fumaca).
+
+acessivel(florta, dojo_inimigo).
+acessivel(dojo_inimigo, floresta).
+
+% Dojo inimigo.
+
+acessivel(dojo_inimigo, muro) :- possui(corda); possui(superpulo).
+acessivel(muro, dojo_inimigo) :- possui(corda); possui(superpulo).
+
+acessivel(muro, patio).
+acessivel(patio, muro) :- possui(corda), possui(superpulo).
+
+% Caminho com corda/superpulo
+
+acessivel(patio, telhado) :- possui(corda), possui(superpulo).
+acessivel(telhado, patio).
+
+acessivel(telhado, sala_principal).
+acessivel(sala_principal, telhado).
+
+% Caminho da transformação
+
+acessivel(patio, corredor) :- possui(transformacao), write('Você se transformou em um guarda').
+acessivel(corredor, patio).
+
+acessivel(corredor, sala_principal).
+acessivel(sala
+
+% Caminho livre
+
+acessivel(patio, esgoto).
+acessivel(esgoto, patio).
+
+acessivel(esgoto
+
+%=========================================================
+%          Sistema para movimentação do jogador
+%=========================================================
+
+ir_para(Destino) :-
+    local(Atual),
+    acessivel(Atual, Destino),
+    retract(local(Atual)),
+    assert(local(Destino)),
+    write('Você andou para: '), write(Destino).
+
+ir_para(Destino) :-
+    local(portao),
+    write('Ha lobos ferozes bloqueando a floresta, preciso encontar alguma forma de pasar'), nl.
+
+ir_para(Destino) :-
+    local(muro),
+    write('Preciso de alguma forma de escalar esse muro'), nl.
+
+
+
+
+%=========================================================
+%            Inventário/técnicas/itens do mapa
+%=========================================================
+
+% Itens do personagem
+
+local(casa).
+moedas(100).
+
+% Itens do mapa
+
+item(bomba_fumaca, loja).
+item(corda, loja).
+item(pergaminho, dojo_inimigo).
+
+%==========================================================
+%            Ações especiais: treino, entrega
+%==========================================================
+
+treinar:-
+    local(dojo),
+
+
+
+treinar :-
+    write('Esse local não é adequado para treinar').
+
+
+%=========================================================
+%                       Consultas
+%=========================================================
+
+olhar :-
+    Local(Atual),
+    write('Voce esta em: '), write(Atual), nl,
+    write('Caminhos possiveis:'), nl,
+    forall(acessivel(Atual, Y), (write('- '), write(Y), nl)).
+
+mochila :-
+    moedas(Y)
+    write('Itens na mochila: '), nl
+    write('Moedas: ', write(Y), nl,
+    forall(moedas(X), (write('- '), write(X), nl,)).
+
+%=========================================================
+%                     Loop do game
+%=========================================================
+
+finalizado :-
+    item(pergaminho, dojo),
+    nl, write('*** MISSAO CONCLUIDA! Voce entregou o pergaminho com o jutsu secreto ***'), nl.
+
+rodar :- finalizado.
+rodar :- read(X), call(X), rodar.
